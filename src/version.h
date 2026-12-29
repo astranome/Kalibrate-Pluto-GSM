@@ -26,4 +26,5 @@
  */
 
 #pragma once
-static const char * const kal_version_string = PACKAGE_VERSION;
+static const char * const kal_version_string = "1.0-pluto (PlutoSDR/libiio port)";
+
