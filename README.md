@@ -23,9 +23,9 @@
 ## Сборка
 
     # зависимости (Debian/Ubuntu на SD-карте)
-    apt-get install build-essential autoconf automake libtool \
-        pkg-config libfftw3-dev libiio-dev
-    ./bootstrap && ./configure && make
+    sudo apt install g++ make libiio-dev libfftw3-dev
+    cd src && make
+
 
 Проверено на Pluto с Ubuntu на SD-карте. Заводская прошивка Плуты не подходит:
 она собрана buildroot'ом (busybox, squashfs в QSPI) и рассчитана на минимум места —
