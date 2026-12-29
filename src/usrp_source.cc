@@ -1,313 +1,193 @@
-/*
- * Copyright (c) 2010, Joshua Lackey
- * All rights reserved.
- * 
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- * 
- *     *  Redistributions of source code must retain the above copyright
- *        notice, this list of conditions and the following disclaimer.
- *
- *     *  Redistributions in binary form must reproduce the above copyright
- *        notice, this list of conditions and the following disclaimer in the
- *        documentation and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.
- */
-
-
-#ifdef HAVE_CONFIG_H
-#include "config.h"
-#endif
-
 #include <stdio.h>
 #include <stdlib.h>
-#ifndef _WIN32
-#include <unistd.h>
-#endif
 #include <string.h>
 #include <pthread.h>
-#define _USE_MATH_DEFINES
-#include <math.h>
-#include <complex>
+#include <iio.h>
 
 #include "usrp_source.h"
 
-extern int g_verbosity;
-
-
-#ifdef _WIN32
-inline double round(double x) { return floor(x + 0.5); }
-#endif
-
 usrp_source::usrp_source(float sample_rate, long int fpga_master_clock_freq) {
-
-	m_fpga_master_clock_freq = fpga_master_clock_freq;
-	m_desired_sample_rate = sample_rate;
-	m_center_freq = 0.0;
-	m_sample_rate = 0.0;
-	m_decimation = 0;
-	m_cb = new circular_buffer(CB_LEN, sizeof(complex), 0);
-	m_freq_corr = 0;
-
-	pthread_mutex_init(&m_u_mutex, 0);
+        m_ctx = 0; m_phy = 0; m_rx = 0;
+        m_chn_i = 0; m_chn_q = 0; m_buf = 0;
+        m_center_freq = 0.0;
+        m_freq_corr = 0;
+        m_fpga_master_clock_freq = fpga_master_clock_freq;
+        m_sample_rate = 2083333.0;            // 100/13 MHz: минималка AD9363 = GSM-кратная
+        m_cb = new circular_buffer(CB_LEN, sizeof(complex), 0);
 }
-
 
 usrp_source::usrp_source(unsigned int decimation, long int fpga_master_clock_freq) {
-
-	m_fpga_master_clock_freq = fpga_master_clock_freq;
-	m_center_freq = 0.0;
-	m_sample_rate = 0.0;
-	m_cb = new circular_buffer(CB_LEN, sizeof(complex), 0);
-	m_freq_corr = 0;
-
-	pthread_mutex_init(&m_u_mutex, 0);
-
-	m_decimation = decimation & ~1;
-	if(m_decimation < 4)
-		m_decimation = 4;
-	if(m_decimation > 256)
-		m_decimation = 256;
+        m_ctx = 0; m_phy = 0; m_rx = 0;
+        m_chn_i = 0; m_chn_q = 0; m_buf = 0;
+        m_center_freq = 0.0;
+        m_freq_corr = 0;
+        m_fpga_master_clock_freq = fpga_master_clock_freq;
+        m_sample_rate = 2083333.0;
+        m_cb = new circular_buffer(CB_LEN, sizeof(complex), 0);
 }
-
 
 usrp_source::~usrp_source() {
-
-	stop();
-	delete m_cb;
-	rtlsdr_close(dev);
-	pthread_mutex_destroy(&m_u_mutex);
+        if(m_buf) iio_buffer_destroy(m_buf);
+        if(m_ctx) iio_context_destroy(m_ctx);
+        delete m_cb;
 }
 
+int usrp_source::open(unsigned int subdev) {
+        m_ctx = iio_create_local_context();
+        if(!m_ctx) {
+                fprintf(stderr, "error: iio_create_local_context\n");
+                return -1;
+        }
 
-void usrp_source::stop() {
+        m_phy = iio_context_find_device(m_ctx, "ad9361-phy");
+        m_rx = iio_context_find_device(m_ctx, "cf-ad9361-lpc");
+        if(!m_phy || !m_rx) {
+                fprintf(stderr, "error: ad9361 devices not found\n");
+                return -1;
+        }
 
-	pthread_mutex_lock(&m_u_mutex);
-	pthread_mutex_unlock(&m_u_mutex);
+        // скорость дискретизации: 2083333 Гц (минимум AD9363, GSM-кратная)
+        if(iio_device_attr_write(m_phy, "in_voltage_sampling_frequency",
+            "2083334") < 0) {
+                fprintf(stderr, "WARNING: can't set sampling frequency\n");
+        }
+        iio_device_attr_write(m_phy, "in_voltage_rf_bandwidth", "2000000");
+
+        m_chn_i = iio_device_find_channel(m_phy, "voltage0", false);
+        if(m_chn_i)
+                iio_channel_attr_write(m_chn_i, "gain_control_mode", "manual");
+
+        // каналы потока живут на cf-ad9361-lpc — включаем ОБА: I и Q
+        m_chn_q = iio_device_find_channel(m_rx, "voltage0", false);
+        if(m_chn_q) iio_channel_enable(m_chn_q);
+        struct iio_channel *m_chn_q2 = iio_device_find_channel(m_rx, "voltage1", false);
+        if(m_chn_q2) iio_channel_enable(m_chn_q2);
+
+        // interleaved-режим: в буфере идут пары int16 I,Q
+        iio_device_attr_write(m_rx, "interleaved", "1");
+
+        m_buf = iio_device_create_buffer(m_rx, BUF_SAMPLES, false);
+        if(!m_buf) {
+                fprintf(stderr, "error: iio_device_create_buffer\n");
+                return -1;
+        }
+
+        fprintf(stderr, "Pluto: sample rate %.3f Hz\n", m_sample_rate);
+        return 0;
 }
 
+float usrp_source::sample_rate() { return m_sample_rate; }
 
-void usrp_source::start() {
-
-	pthread_mutex_lock(&m_u_mutex);
-	pthread_mutex_unlock(&m_u_mutex);
-}
-
-
-void usrp_source::calculate_decimation() {
-
-	float decimation_f;
-
-//	decimation_f = (float)m_u_rx->fpga_master_clock_freq() / m_desired_sample_rate;
-	m_decimation = (unsigned int)round(decimation_f) & ~1;
-
-	if(m_decimation < 4)
-		m_decimation = 4;
-	if(m_decimation > 256)
-		m_decimation = 256;
-}
-
-
-float usrp_source::sample_rate() {
-
-	return m_sample_rate;
-
-}
-
+circular_buffer *usrp_source::get_buffer() { return m_cb; }
 
 int usrp_source::tune(double freq) {
+        struct iio_channel *lo;
 
-	int r = 0;
+        lo = iio_device_find_channel(m_phy, "altvoltage0", true);
+        if(!lo) {
+                fprintf(stderr, "error: can't find RX LO channel\n");
+                return -1;
+        }
 
-	pthread_mutex_lock(&m_u_mutex);
-	if (freq != m_center_freq) {
-		r = rtlsdr_set_center_freq(dev, (uint32_t)freq);
-
-		if (r < 0)
-			fprintf(stderr, "Tuning to %u Hz failed!\n", (uint32_t)freq);
-		else
-			m_center_freq = rtlsdr_get_center_freq(dev);
-	}
-
-	pthread_mutex_unlock(&m_u_mutex);
-
-	return 1; //(r < 0) ? 0 : 1;
+        if(iio_channel_attr_write_longlong(lo, "frequency", (long long)freq) < 0) {
+                fprintf(stderr, "error: tune(%f) failed!\n", freq);
+                return -1;
+        }
+        m_center_freq = freq;
+        return 1;
 }
 
 int usrp_source::set_freq_correction(int ppm) {
-	m_freq_corr = ppm;
-	return rtlsdr_set_freq_correction(dev, ppm);
+        // Семантика kal: положительный ppm двигает вспышку ВВЕРХ в окне.
+        // LO AD9363 растёт вместе с xo, поэтому xo понижаем: 40e6 - ppm*40.
+        long long xo = (long long)(XO_NOMINAL - ppm * XO_HZ_PER_PPM);
+
+        m_freq_corr = ppm;
+        if(iio_device_attr_write_longlong(m_phy, "xo_correction", xo) < 0) {
+                fprintf(stderr, "error: can't set xo_correction\n");
+                return -1;
+        }
+        fprintf(stderr, "xo_correction: %lld Hz (%+d ppm)\n", xo, ppm);
+        return 0;
 }
 
-bool usrp_source::set_antenna(int antenna) {
+bool usrp_source::set_antenna(int antenna) { return true; }
 
-	return 0;
-}
-
-bool usrp_source::set_dithering(bool enable) {
-#if HAVE_DITHERING == 1
-	return (bool)(!rtlsdr_set_dithering(dev, (int)enable));
-#else
-	return true;
-#endif
-}
+bool usrp_source::set_dithering(bool enable) { return true; }
 
 bool usrp_source::set_gain(float gain) {
-	int r, g = gain * 10;
+        // на входе — единицы 0.1 dB (как у RTL), в AD9363 — dB
+        if(!m_chn_i) return false;
 
-	/* Enable manual gain */
-	r = rtlsdr_set_tuner_gain_mode(dev, 1);
-	if (r < 0)
-		fprintf(stderr, "WARNING: Failed to enable manual gain.\n");
-
-	fprintf(stderr, "Setting gain: %.1f dB\n", gain/10);
-	r = rtlsdr_set_tuner_gain(dev, g);
-
-	return (r < 0) ? 0 : 1;
+        char val[32];
+        snprintf(val, sizeof(val), "%.1f", gain / 10.0f);
+        iio_channel_attr_write(m_chn_i, "gain_control_mode", "manual");
+        if(iio_channel_attr_write(m_chn_i, "hardwaregain", val) < 0) {
+                fprintf(stderr, "error: can't set gain\n");
+                return false;
+        }
+        fprintf(stderr, "Setting gain: %.1f dB\n", gain / 10.0f);
+        return true;
 }
 
-
-/*
- * open() should be called before multiple threads access usrp_source.
- */
-int usrp_source::open(unsigned int subdev) {
-	int i, r, device_count, count;
-	uint32_t dev_index = subdev;
-	uint32_t samp_rate = 270833;
-
-	m_sample_rate = 270833.002142;
-
-	device_count = rtlsdr_get_device_count();
-	if (!device_count) {
-		fprintf(stderr, "No supported devices found.\n");
-		exit(1);
-	}
-
-	fprintf(stderr, "Found %d device(s):\n", device_count);
-	for (i = 0; i < device_count; i++)
-		fprintf(stderr, "  %d:  %s\n", i, rtlsdr_get_device_name(i));
-	fprintf(stderr, "\n");
-
-	fprintf(stderr, "Using device %d: %s\n",
-		dev_index,
-		rtlsdr_get_device_name(dev_index));
-
-	r = rtlsdr_open(&dev, dev_index);
-	if (r < 0) {
-		fprintf(stderr, "Failed to open rtlsdr device #%d.\n", dev_index);
-		exit(1);
-	}
-
-	/* Set the sample rate */
-	r = rtlsdr_set_sample_rate(dev, samp_rate);
-	if (r < 0)
-		fprintf(stderr, "WARNING: Failed to set sample rate.\n");
-
-	/* Reset endpoint before we start reading from it (mandatory) */
-	r = rtlsdr_reset_buffer(dev);
-	if (r < 0)
-		fprintf(stderr, "WARNING: Failed to reset buffers.\n");
-
-//	r = rtlsdr_set_offset_tuning(dev, 1);
-//	if (r < 0)
-//		fprintf(stderr, "WARNING: Failed to enable offset tuning\n");
-
-	return 0;
+void usrp_source::start() {
+        if(m_buf) iio_buffer_refill(m_buf);
 }
 
-#define USB_PACKET_SIZE		(2 * 16384)
-#define FLUSH_SIZE		512
-
-
-int usrp_source::fill(unsigned int num_samples, unsigned int *overrun_i) {
-
-	unsigned char ubuf[USB_PACKET_SIZE];
-	unsigned int i, j, space, overruns = 0;
-	complex *c;
-	int n_read;
-
-	while((m_cb->data_available() < num_samples) && (m_cb->space_available() > 0)) {
-
-		// read one usb packet from the usrp
-		pthread_mutex_lock(&m_u_mutex);
-
-		if (rtlsdr_read_sync(dev, ubuf, sizeof(ubuf), &n_read) < 0) {
-			pthread_mutex_unlock(&m_u_mutex);
-			fprintf(stderr, "error: usrp_standard_rx::read\n");
-			return -1;
-		}
-
-		pthread_mutex_unlock(&m_u_mutex);
-
-		// write complex<short> input to complex<float> output
-		c = (complex *)m_cb->poke(&space);
-
-		// set space to number of complex items to copy
-		space = n_read / 2;
-
-		// write data
-		for(i = 0, j = 0; i < space; i += 1, j += 2)
-			c[i] = complex((ubuf[j] - 127) * 256, (ubuf[j + 1] - 127) * 256);
-
-		// update cb
-		m_cb->wrote(i);
-	}
-
-	// if the cb is full, we left behind data from the usb packet
-	if(m_cb->space_available() == 0) {
-		fprintf(stderr, "warning: local overrun\n");
-		overruns++;
-	}
-
-	if(overrun_i)
-		*overrun_i = overruns;
-
-	return 0;
+void usrp_source::stop() {
+        // буфер живёт до деструктора
 }
 
+int usrp_source::fill(unsigned int num_samples, unsigned int *overrun) {
+        unsigned int got = 0, overruns = 0;
+
+        while(got < num_samples) {
+                if(iio_buffer_refill(m_buf) < 0) {
+                        fprintf(stderr, "error: iio_buffer_refill\n");
+                        if(overrun) *overrun = overruns;
+                        return -1;
+                }
+
+                short *p = (short *)iio_buffer_first(m_buf, m_chn_q);
+                unsigned int avail = ((char *)iio_buffer_end(m_buf) - (char *)p) / 4;
+                // пар int16 в буфере; нормируем в [-1,1)
+
+                unsigned int space;
+                complex *c = (complex *)m_cb->poke(&space);
+                unsigned int n = avail;
+                if(n > num_samples - got) n = num_samples - got;
+                if(n > space) {
+                        n = space;
+                        overruns++;
+                }
+                for(unsigned int i = 0; i < n; i++)
+                        c[i] = complex((float)p[2*i] / 32768.0f,
+                                       (float)p[2*i+1] / 32768.0f);
+                m_cb->wrote(n);
+                got += n;
+        }
+
+        if(overrun) *overrun = overruns;
+        return 0;
+}
 
 int usrp_source::read(complex *buf, unsigned int num_samples,
-   unsigned int *samples_read) {
-
-	unsigned int n;
-
-	if(fill(num_samples, 0))
-		return -1;
-
-	n = m_cb->read(buf, num_samples);
-
-	if(samples_read)
-		*samples_read = n;
-
-	return 0;
+    unsigned int *samples_read) {
+        if(m_cb->read(buf, num_samples) != num_samples) {
+                fprintf(stderr, "error: short read\n");
+                if(samples_read) *samples_read = 0;
+                return -1;
+        }
+        if(samples_read) *samples_read = num_samples;
+        return 0;
 }
-
-
-/*
- * Don't hold a lock on this and use the usrp at the same time.
- */
-circular_buffer *usrp_source::get_buffer() {
-
-	return m_cb;
-}
-
 
 int usrp_source::flush(unsigned int flush_count) {
+        m_cb->flush();
 
-	m_cb->flush();
-	fill(flush_count * FLUSH_SIZE, 0);
-	m_cb->flush();
+        for(unsigned int i = 0; i < flush_count; i++)
+                iio_buffer_refill(m_buf);
 
-	return 0;
+        m_cb->flush();
+        return 0;
 }

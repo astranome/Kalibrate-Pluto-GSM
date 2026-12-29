@@ -70,7 +70,7 @@ circular_buffer::circular_buffer(const unsigned int buf_len,
 	m_item_size = item_size;
 	m_buf_size = item_size * buf_len;
 
-	m_pagesize = getpagesize();
+	m_pagesize = 4 * getpagesize();
 	if(m_buf_size % m_pagesize)
 		m_buf_size = (m_buf_size + m_pagesize) & ~(m_pagesize - 1);
 	m_buf_len = m_buf_size / item_size;
@@ -295,7 +295,7 @@ circular_buffer::circular_buffer(const unsigned int buf_len,
 	m_item_size = item_size;
 	m_buf_size = item_size * buf_len;
 
-	m_pagesize = getpagesize();
+	m_pagesize = 4 * getpagesize();
 	if(m_buf_size % m_pagesize)
 		m_buf_size = (m_buf_size + m_pagesize) & ~(m_pagesize - 1);
 	m_buf_len = m_buf_size / item_size;
