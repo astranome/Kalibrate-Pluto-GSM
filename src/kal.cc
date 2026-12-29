@@ -31,7 +31,7 @@
  *    Two functions:
  *
  * 	1.  Calculates the frequency offset between a local GSM tower and the
- * 	    USRP clock.
+ * 	    USRP/Pluto/Libre clock.
  *
  *	2.  Identifies the frequency of all GSM base stations in a given band.
  */
@@ -75,8 +75,8 @@ int g_debug = 0;
 
 void usage(char *prog) {
 
-	printf("kalibrate v%s-rtl, Copyright (c) 2010, Joshua Lackey\n", kal_version_string);
-	printf("modified for use with rtl-sdr devices, Copyright (c) 2012, Steve Markgraf");
+	printf("kalibrate %s, Copyright (c) 2010, Joshua Lackey\n", kal_version_string);
+    printf("PlutoSDR (ADALM-Pluto) port via libiio; based on kalibrate-rtl by Steve Markgraf\n");
 	printf("\nUsage:\n");
 	printf("\tGSM Base Station Scan:\n");
 	printf("\t\t%s <-s band indicator> [options]\n", basename(prog));
@@ -90,7 +90,7 @@ void usage(char *prog) {
 	printf("\t-c\tchannel of nearby GSM base station\n");
 	printf("\t-b\tband indicator (GSM850, GSM-R, GSM900, EGSM, DCS, PCS)\n");
 	printf("\t-g\tgain in dB\n");
-	printf("\t-d\trtl-sdr device index\n");
+	
 	printf("\t-e\tinitial frequency error in ppm\n");
 #if HAVE_DITHERING == 1
 	printf("\t-N\tdisable dithering (default: dithering enabled)\n");
