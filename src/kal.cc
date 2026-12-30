@@ -89,8 +89,8 @@ void usage(char *prog) {
 	printf("\t-f\tfrequency of nearby GSM base station\n");
 	printf("\t-c\tchannel of nearby GSM base station\n");
 	printf("\t-b\tband indicator (GSM850, GSM-R, GSM900, EGSM, DCS, PCS)\n");
+	printf("\t-d\tPlutoSDR URI (default: local; e.g. ip:192.168.2.1)\n");
 	printf("\t-g\tgain in dB\n");
-	
 	printf("\t-e\tinitial frequency error in ppm\n");
 #if HAVE_DITHERING == 1
 	printf("\t-N\tdisable dithering (default: dithering enabled)\n");
@@ -114,6 +114,8 @@ int main(int argc, char **argv) {
 	float gain = 0;
 	double freq = -1.0, fd;
 	usrp_source *u;
+	const char *uri = NULL;
+
 
 	while((c = getopt(argc, argv, "f:c:s:b:R:A:g:e:E:Nd:vDh?")) != EOF) {
 		switch(c) {
@@ -204,8 +206,8 @@ int main(int argc, char **argv) {
 				break;
 
 			case 'd':
-				subdev = strtol(optarg, 0, 0);
-				break;
+                uri = optarg;
+                break;
 
 			case 'v':
 				g_verbosity++;
@@ -264,7 +266,7 @@ int main(int argc, char **argv) {
 #endif
 		printf("debug: FPGA Master Clock Freq:\t%li\n", fpga_master_clock_freq);
 		printf("debug: decimation            :\t%u\n", decimation);
-		printf("debug: RX Subdev Spec        :\t%s\n", subdev? "B" : "A");
+		printf("debug: URI                   :\t%s\n", uri ? uri : "(local)");
 		printf("debug: Antenna               :\t%s\n", antenna? "RX2" : "TX/RX");
 		printf("debug: Gain                  :\t%f\n", gain);
 	}
@@ -274,7 +276,7 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "error: usrp_source\n");
 		return -1;
 	}
-	if(u->open(subdev) == -1) {
+	if(u->open(uri) == -1) {
 		fprintf(stderr, "error: usrp_source::open\n");
 		return -1;
 	}

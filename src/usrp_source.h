@@ -12,7 +12,7 @@ public:
         usrp_source(unsigned int decimation, long int fpga_master_clock_freq = 52000000);
         ~usrp_source();
 
-        int open(unsigned int subdev);
+        int open(const char *uri);
         int read(complex *buf, unsigned int num_samples, unsigned int *samples_read);
         int fill(unsigned int num_samples, unsigned int *overrun);
         int tune(double freq);

@@ -32,13 +32,21 @@ usrp_source::~usrp_source() {
         delete m_cb;
 }
 
-int usrp_source::open(unsigned int subdev) {
-        m_ctx = iio_create_local_context();
+int usrp_source::open(const char *uri) {
+        if(uri && *uri) {
+                // libiio 0.x: сетевой контекст строится по имени хоста.
+                // Опция -d принимает URI вида ip:192.168.1.103 —
+                // префикс откусываем, он нужен только libiio 1.0.
+                if(!strncmp(uri, "ip:", 3))
+                        uri += 3;
+                m_ctx = iio_create_network_context(uri);
+        } else
+                m_ctx = iio_create_local_context();
         if(!m_ctx) {
-                fprintf(stderr, "error: iio_create_local_context\n");
+                fprintf(stderr, "error: can't create IIO context (%s)\n",
+                    uri && *uri ? uri : "local");
                 return -1;
         }
-
         m_phy = iio_context_find_device(m_ctx, "ad9361-phy");
         m_rx = iio_context_find_device(m_ctx, "cf-ad9361-lpc");
         if(!m_phy || !m_rx) {
