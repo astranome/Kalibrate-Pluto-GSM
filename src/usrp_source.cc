@@ -60,22 +60,31 @@ int usrp_source::open(const char *uri) {
                 return -1;
         }
 
-        // скорость дискретизации: 2083333 Гц (минимум AD9363, GSM-кратная)
-        if(iio_device_attr_write(m_phy, "in_voltage_sampling_frequency",
-            "2083334") < 0) {
-                // запись могла быть отклонена (EBUSY) при уже верном значении —
-                // сверяем факт, чтобы не пугать пользователя впустую
-                char rate[32] = "?";
-                iio_device_attr_read(m_phy, "in_voltage_sampling_frequency",
-                    rate, sizeof(rate));
-                fprintf(stderr, "WARNING: set sampling freq rc<0, "
-                    "actual: %s Hz\n", rate);
-        }
-        iio_device_attr_write(m_phy, "in_voltage_rf_bandwidth", "2000000");
-
         m_chn_i = iio_device_find_channel(m_phy, "voltage0", false);
-        if(m_chn_i)
+        if(m_chn_i) {
                 iio_channel_attr_write(m_chn_i, "gain_control_mode", "manual");
+
+                // Частота дискретизации и полоса в этом ядре ADI — канальные
+                // атрибуты (sampling_frequency, rf_bandwidth); девайсных
+                // вариантов не существует: iio_attr -d ad9361-phy их не
+                // показывает, iio_info — показывает на каналах.
+                //
+                // 2083334 Гц (минимум AD9363, GSM-кратная); фактическое
+                // значение округляется до 2083333. Сначала читаем фактическую:
+                // если уже GSM-кратная и в нужном диапазоне — не пишем, чтобы
+                // не сыпать warnings при занятом девайсе по сети.
+                long long rate = 0;
+                if(iio_channel_attr_read_longlong(m_chn_i, "sampling_frequency",
+                    &rate) < 0 || rate < 2000000 || rate > 2100000) {
+                        if(iio_channel_attr_write_longlong(m_chn_i,
+                            "sampling_frequency", 2083334) < 0)
+                                fprintf(stderr, "WARNING: sampling frequency "
+                                    "write rejected, actual: %lld Hz\n", rate);
+                }
+
+                // полоса 2 МГц — тоже канальный атрибут
+                iio_channel_attr_write(m_chn_i, "rf_bandwidth", "2000000");
+        }
 
         // каналы потока живут на cf-ad9361-lpc — включаем ОБА: I и Q
         m_chn_q = iio_device_find_channel(m_rx, "voltage0", false);
