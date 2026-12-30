@@ -45,19 +45,31 @@ int usrp_source::open(const char *uri) {
         if(!m_ctx) {
                 fprintf(stderr, "error: can't create IIO context (%s)\n",
                     uri && *uri ? uri : "local");
+                fprintf(stderr, "Running on a PC? Try: kal -d ip:192.168.2.1 "
+                    "(Pluto via USB) or -d ip:<pluto-address>\n");
                 return -1;
         }
+
         m_phy = iio_context_find_device(m_ctx, "ad9361-phy");
         m_rx = iio_context_find_device(m_ctx, "cf-ad9361-lpc");
         if(!m_phy || !m_rx) {
-                fprintf(stderr, "error: ad9361 devices not found\n");
+                fprintf(stderr, "error: AD9361 devices not found in context "
+                    "(%s)\n", uri && *uri ? uri : "local");
+                fprintf(stderr, "Running on a PC? Try: kal -d ip:192.168.2.1 "
+                    "(Pluto via USB) or -d ip:<pluto-address>\n");
                 return -1;
         }
 
         // скорость дискретизации: 2083333 Гц (минимум AD9363, GSM-кратная)
         if(iio_device_attr_write(m_phy, "in_voltage_sampling_frequency",
             "2083334") < 0) {
-                fprintf(stderr, "WARNING: can't set sampling frequency\n");
+                // запись могла быть отклонена (EBUSY) при уже верном значении —
+                // сверяем факт, чтобы не пугать пользователя впустую
+                char rate[32] = "?";
+                iio_device_attr_read(m_phy, "in_voltage_sampling_frequency",
+                    rate, sizeof(rate));
+                fprintf(stderr, "WARNING: set sampling freq rc<0, "
+                    "actual: %s Hz\n", rate);
         }
         iio_device_attr_write(m_phy, "in_voltage_rf_bandwidth", "2000000");
 

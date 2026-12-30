@@ -97,6 +97,10 @@ int offset_detect(usrp_source *u, int hz_adjust, float tuner_error) {
 
 				if(g_verbosity > 0) {
 					fprintf(stderr, "\toffset %3u: %.2f\n", count, offset);
+				} else if((count % 10) == 9) {
+					// прогресс: точка на каждые 10 измерений,
+					// чтобы пользователь видел, что программа жива
+					fprintf(stderr, ".");
 				}
 			}
 		} else {
@@ -109,6 +113,10 @@ int offset_detect(usrp_source *u, int hz_adjust, float tuner_error) {
 
 	u->stop();
 	delete l;
+
+	// с точками мы не печатаем \n — добавляем его перед сводкой
+	if(g_verbosity == 0)
+		fprintf(stderr, "\n");
 
 	// construct stats
 	sort(offsets, AVG_COUNT);
